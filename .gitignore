@@ -1,0 +1,12 @@
+# 敏感凭证 / 运行态（绝不入库）
+config.json
+*.session
+*.session-journal
+bot.log
+*.log
+records/
+# 系统/缓存
+__pycache__/
+*.pyc
+.DS_Store
+.multica/

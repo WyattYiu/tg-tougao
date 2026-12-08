@@ -1,0 +1,28 @@
+{
+  "_说明": "填好 bot_token / api_id / api_hash 后再启动；其余按需调整。",
+  "bot_token": "",
+  "api_id": 0,
+  "api_hash": "",
+  "phone": "",
+  "target_bot": "@HiveGoBot",
+  "points": "4",
+  "allowed_users": [],
+  "worker_count": 1,
+  "delay_seconds": 3.0,
+  "wait_reply_seconds": 60.0,
+  "parse_wait_seconds": 60.0,
+  "max_rounds": 10,
+  "batch_window": 6.0,
+  "batch_size": 20,
+  "batch_gap_seconds": 10,
+  "max_doc_links": 3000,
+  "seconds_per_link": 17,
+  "poll_interval": 1.0,
+  "subtitle_option": [
+    "内封"
+  ],
+  "finished_option": [
+    "已完结"
+  ],
+  "option_strict": true
+}
