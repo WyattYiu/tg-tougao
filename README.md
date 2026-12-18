@@ -1,6 +1,6 @@
 ## tg投稿 · HiveGo 投稿分发机器人
 
-Telegram Bot（aiogram）接收授权用户发来的 115 分享链接 / 文本文件，经 Telethon userbot 转发给 `@HiveGoBot` 完成投稿，自动处理选项按钮（内封字幕、已完结等），结果按日写入 `records/YYYY-MM-DD.tsv`。
+Telegram Bot（aiogram）接收授权用户发来的 115 分享链接 / 文本文件，经 Telethon userbot 转发给 `@HiveGoBot` 完成投稿，自动处理选项按钮（内封字幕、已完结等），结果按日写入 `records/YYYY-MM-DD.txt`。
 
 ### 目录
 

@@ -127,8 +127,12 @@ EXISTS_KEYWORDS = [
 ]
 # 115 分享被取消/失效：机器人回“链接解析失败：分享已取消（errno: 4100010）”
 CANCELED_KEYWORDS = ["分享已取消", "分享不存在", "分享已失效", "4100010"]
+# 发布/更新明确失败提示（例如：❌ 发布失败：分享中包含已存在的文件（SHA1 相同），无需再次分享）
+FAIL_KEYWORDS = ["❌", "发布失败", "更新失败", "失败", "错误", "errno"]
 # 机器人还在解析：可以多等一会儿
 PARSE_HINTS = ["正在解析", "解析中", "请稍候", "正在处理"]
+# 点击发布/更新后的过渡提示：需要继续等它变成最终结果
+PUBLISH_PENDING_HINTS = PARSE_HINTS + ["正在发布", "发布中", "正在更新", "更新中"]
 # 已有分享界面里，这两类按钮不算“分享条目”
 SHARE_SKIP_KEYWORDS = ["新增分享", "取消", "cancel", "放弃"]
 # 进入已有分享后，可能还要点一次“更新/发布”
@@ -187,11 +191,16 @@ def hit_canceled(text: str) -> bool:
     return any(k.lower() in text for k in CANCELED_KEYWORDS)
 
 
+def hit_failed(text: str) -> bool:
+    text = (text or "").lower()
+    return any(k.lower() in text for k in FAIL_KEYWORDS)
+
+
 def record_result(kind: str, link: str, reason: str):
-    """失败/跳过追加一行到 records/日期.tsv，方便事后重跑"""
+    """失败/跳过追加一行到 records/日期.txt，方便事后重跑"""
     try:
         os.makedirs(RECORD_DIR, exist_ok=True)
-        path = os.path.join(RECORD_DIR, f"{time.strftime('%Y-%m-%d')}.tsv")
+        path = os.path.join(RECORD_DIR, f"{time.strftime('%Y-%m-%d')}.txt")
         clean = (reason or "").replace("\n", " ").replace("\t", " ").strip()
         with open(path, "a", encoding="utf-8") as f:
             f.write(f"{time.strftime('%H:%M:%S')}\t{kind}\t{link}\t{clean}\n")
@@ -451,6 +460,34 @@ class HiveGoUserbot:
         newer = await self._newer_inbound(old_msg.id)
         return newer[0] if newer else await self._latest_message()
 
+    @staticmethod
+    def _is_publish_pending(msg) -> bool:
+        if not msg or msg.reply_markup:
+            return False
+        text = msg.text or ""
+        return any(k in text for k in PUBLISH_PENDING_HINTS)
+
+    async def _wait_for_final_publish(self, old_msg, timeout=25):
+        """点发布后可能会先出现「⏳ 正在发布...」，跳过过渡态直到拿到最终回执"""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        cur = old_msg
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return cur if cur is not old_msg else None
+            nxt = await self._wait_for_update(cur, timeout=remaining)
+            if nxt is None or self._sig(nxt) == self._sig(cur):
+                return cur if cur is not old_msg else None
+            cur = nxt
+            if self._is_publish_pending(cur):
+                logging.info(
+                    "发布过渡状态：%s，继续等待最终结果...",
+                    (cur.text or "").replace("\n", " ")[:80],
+                )
+                continue
+            return cur
+
     def _is_exists_panel(self, msg) -> bool:
         """是不是“选择已有分享”那个面板：有分享条目、没有发布按钮
 
@@ -606,6 +643,9 @@ class HiveGoUserbot:
                 if hit_exists(text):
                     return f"已存在：{text[:120]}"
 
+                if not msg.reply_markup and hit_failed(text):
+                    return f"发布失败：{text[:120]}"
+
             last = (current.text or "")[:120] if current else "(无)"
             waited = int(loop.time() - started)
             return f"等待面板超时（{waited} 秒），最后一条：{last}"
@@ -621,8 +661,10 @@ class HiveGoUserbot:
 
         for round_no in range(MAX_ROUNDS):
             if not current or not current.reply_markup:
+                text = (current.text or "")[:200] if current else ""
+                if hit_failed(text):
+                    return f"发布失败：{text}"
                 if update_times:
-                    text = (current.text or "")[:200] if current else ""
                     return f"已点击发布（更新已有分享）。最新回执：{text or '(无文本)'}"
                 return "当前消息没有按钮，流程结束。"
 
@@ -701,12 +743,20 @@ class HiveGoUserbot:
             if idx is not None:
                 logging.info("点击发布按钮：%s", buttons[idx].text)
                 await current.click(idx)
-                # 等面板真正变化（变成“已有分享”选择框或“发布成功”），别死等 2 秒
-                final = await self._wait_for_update(current, timeout=10)
-                final_text = (final.text or "")[:200] if final else ""
+                # 等面板真正变化（跳过「⏳ 正在发布...」过渡态，直到拿到最终回执）
+                final = await self._wait_for_final_publish(current, timeout=25)
+                if final is None:
+                    return "点击发布后未收到回执（超时）。"
+                final_text = (final.text or "")[:200]
+                logging.info(
+                    "发布回执：%s",
+                    final_text.replace("\n", " ") if final_text else "(无文本)",
+                )
+                if self._is_publish_pending(final):
+                    return f"发布超时（仍停留在：{final_text}）"
 
                 # 发布后提示已有分享：选第一条进去更新，再重新走一遍设置
-                if final and final.reply_markup and self._is_exists_panel(final):
+                if final.reply_markup and self._is_exists_panel(final):
                     update_times += 1
                     if update_times > 2:
                         return "更新后仍提示已有分享，未完成。"
@@ -717,6 +767,12 @@ class HiveGoUserbot:
                     options_done = False
                     logging.info("进入已有分享，重新设置后再发布")
                     continue
+
+                if hit_canceled(final_text):
+                    return f"已取消（分享已取消）：{final_text[:120]}"
+
+                if hit_failed(final_text):
+                    return f"发布失败：{final_text}"
 
                 if hit_exists(final_text):
                     return f"已存在：{final_text}"
@@ -763,6 +819,7 @@ async def worker(bot: Bot, ub: HiveGoUserbot):
 
             for i, job in enumerate(jobs, 1):
                 progress_done += 1
+                logging.info("==============================")
                 logging.info(
                     "===== 本批 [%d/%d] 开始 | 总进度 %d/%d（%.1f%%）：%s =====",
                     i, total, progress_done, progress_total,
@@ -775,8 +832,8 @@ async def worker(bot: Bot, ub: HiveGoUserbot):
                         if "更新已有分享" in result:
                             updated += 1
                         logging.info(
-                            "===== 本批 [%d/%d] 成功 | 总进度 %d/%d：%s =====",
-                            i, total, progress_done, progress_total, job.link,
+                            "===== 本批 [%d/%d] 成功 | 总进度 %d/%d：%s —— %s =====",
+                            i, total, progress_done, progress_total, job.link, result,
                         )
                     elif result.startswith(("已存在", "已取消")):
                         skipped.append((job.link, result))
@@ -807,6 +864,7 @@ async def worker(bot: Bot, ub: HiveGoUserbot):
                     i, total, success, len(skipped), len(failed),
                     progress_done, progress_total,
                 )
+                logging.info("==============================")
 
                 if i < total:
                     logging.info(
@@ -841,7 +899,7 @@ async def worker(bot: Bot, ub: HiveGoUserbot):
                     lines.append(f"   原因：{reason}")
             if skipped or failed:
                 lines.append("")
-                lines.append(f"完整记录：records/{time.strftime('%Y-%m-%d')}.tsv")
+                lines.append(f"完整记录：records/{time.strftime('%Y-%m-%d')}.txt")
 
             text = "\n".join(lines)
             if len(text) > 3900:
